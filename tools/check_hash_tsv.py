@@ -1,125 +1,112 @@
 #!/usr/bin/env python3
 
+#
+# Check a cram2bam hash read TSV file (*.hash_reads.tsv) for
+# internal consistency. cram2bam builds the read name and the
+# cell barcode column from the same well names, so for each row
+#   o  the cell barcode (column 2) must equal
+#      <p5 well>_<p7 well>_<rt well>_<lig name> taken from the read name
+#   o  the read name prefix must be <sample>-P5<p5 well>-P7<p7 well>_<n>
+#   o  the UMI (column 5) must equal the UMI at the end of the read name
+#   o  optionally, the RT and ligation barcode sequences (columns 3 and 4)
+#      must map to the RT well and ligation name in the read name, using
+#      the barcode files given with -r and -l
+#
+# Read name format (src/cram2bam/src/main.rs):
+#   <sample>-P5<p5>-P7<p7>_<n>|<sample>|<p5>|<p7>|<rt>_<lig>|<umi>
+#   e.g. 25.0340-P5P01-E01-P7none_1732|25.0340|P01-E01|none|P08-H12_LIG53|CGGGGTAC
+#
+
 import sys
+import csv
 import argparse
 
 
-def pad_well_col(well_col, zero_pad, id_length):
-  if zero_pad:
-      template = '%%0%sd' % id_length
-  else:
-      template = '%s'
-  col_id = template % (well_col)
-  return col_id
+HEADER_TAIL = ['rt_barcode', 'lig_barcode', 'umi_sequence', 'hash_sequence']
+BARCODE_COLUMN_NAMES = ['encoded_read_barcode', 'cell_barcode']
 
 
-def index_to_well(well_index, across_row_first):
-  if(well_index < 0):
-    return((0, 'none'))
-  nrow = 8
-  ncol = 12
-  ipl = int( well_index / 96 )
-  i96 = well_index - ipl * 96
-  if across_row_first:
-      well_row = chr(65 + int(i96 / ncol))
-      well_col = (i96 % ncol) + 1
-  else:
-      well_row = chr(65 + (i96 % nrow))
-      well_col = int(i96 / nrow) + 1
-
-  well_id = '%s%s' % ( well_row, pad_well_col( well_col, True, 2 ) )
-
-  return( (ipl, well_id ) )
+#
+# Read a barcode file with lines '<name>\t<sequence>' and return
+# a dict that maps sequence to name.
+#
+def read_barcode_file(filename):
+  seq_to_name = dict()
+  with open(filename) as fh:
+    for line in fh:
+      line = line.strip()
+      if(len(line) == 0 or line.startswith('#')):
+        continue
+      fields = line.split()
+      seq_to_name[fields[1]] = fields[0]
+  return(seq_to_name)
 
 
-def base_convert(i, b):
-  if(i == 0):
-    return([0])
-  result = []
-  while i > 0:
-    result.insert(0, i % b)
-    i = i // b
-  return result
+def check_row(row, rt_map, lig_map):
+  problems = list()
+  if(len(row) != 6):
+    return(['expected 6 columns, found %d' % (len(row))])
+  (read_name, cell_barcode, rt_seq, lig_seq, umi, hash_seq) = row
 
+  parts = read_name.split('|')
+  if(len(parts) != 6):
+    return(['read name has %d \'|\'-separated fields, expected 6' % (len(parts))])
+  (prefix, sample, p5_well, p7_well, rt_lig, umi_in_name) = parts
+  (rt_well, sep, lig_name) = rt_lig.partition('_')
+  if(sep == ''):
+    return(['read name RT/ligation field \'%s\' has no \'_\'' % (rt_lig)])
 
-def index_base_4_to_encoded_index(index_base_4):
-  encoder_base = ['A', 'C', 'G', 'T']
-  encoded_index_list = list()
-  for i in index_base_4:
-    encoded_index_list.append(encoder_base[i])
-  encoded_index = ''.join(encoded_index_list).rjust(7, 'A')
-  return(encoded_index)
+  expected_prefix = '%s-P5%s-P7%s_' % (sample, p5_well, p7_well)
+  if(not prefix.startswith(expected_prefix)):
+    problems.append('read name prefix \'%s\' does not start with \'%s\'' % (prefix, expected_prefix))
 
+  expected_barcode = '_'.join([p5_well, p7_well, rt_well, lig_name])
+  if(cell_barcode != expected_barcode):
+    problems.append('cell barcode \'%s\' != \'%s\' from read name' % (cell_barcode, expected_barcode))
 
-imax = 768
+  if(umi != umi_in_name):
+    problems.append('UMI \'%s\' != \'%s\' from read name' % (umi, umi_in_name))
+
+  if(rt_map is not None and rt_map.get(rt_seq) != rt_well):
+    problems.append('RT sequence %s maps to %s, read name has %s' % (rt_seq, rt_map.get(rt_seq, 'unknown'), rt_well))
+
+  if(lig_map is not None and lig_map.get(lig_seq) != lig_name):
+    problems.append('ligation sequence %s maps to %s, read name has %s' % (lig_seq, lig_map.get(lig_seq, 'unknown'), lig_name))
+
+  if(len(hash_seq) == 0):
+    problems.append('empty hash sequence')
+
+  return(problems)
+
 
 if __name__ == '__main__':
-
-  parser = argparse.ArgumentParser(description='A program to write a well-index map.')
+  parser = argparse.ArgumentParser(description='A program to check a cram2bam hash read TSV file for internal consistency.')
   parser.add_argument('-i', '--input', required=True, help='Input hash read TSV filename.')
+  parser.add_argument('-r', '--rt_barcodes', default=None, help='Optional RT barcode file used for the run.')
+  parser.add_argument('-l', '--ligation_barcodes', default=None, help='Optional ligation barcode file used for the run.')
+  parser.add_argument('-n', '--max_report', type=int, default=10, help='Maximum number of bad rows to report (default 10).')
   args = parser.parse_args()
 
-  input_tsv = args.input
+  rt_map = read_barcode_file(args.rt_barcodes) if args.rt_barcodes else None
+  lig_map = read_barcode_file(args.ligation_barcodes) if args.ligation_barcodes else None
 
-  across_row_first = 1
-  well_to_encoded_index_true_dict = dict()
-  well_to_encoded_index_true_dict['none'] = 'AAAAAAA'
-  for i in range(imax):
-    (ipl, well_id) = index_to_well(i, across_row_first)
-    well_string = 'P%02d-%s' % (ipl+1, well_id)
-    index_base_4 = base_convert(i+1, 4)
-    encoded_index = index_base_4_to_encoded_index(index_base_4)
-    well_to_encoded_index_true_dict[well_string] = encoded_index
+  num_rows = 0
+  num_bad = 0
+  with open(args.input, newline='') as fh:
+    reader = csv.reader(fh, delimiter='\t')
+    header = next(reader, None)
+    if(header is None or len(header) != 6 or header[0] != 'read_name' or
+       header[1] not in BARCODE_COLUMN_NAMES or header[2:] != HEADER_TAIL):
+      print('Error: unexpected header in %s: %s' % (args.input, header), file=sys.stderr)
+      sys.exit(1)
 
-  across_row_first = 0
-  well_to_encoded_index_false_dict = dict()
-  well_to_encoded_index_false_dict['none'] = 'AAAAAAA'
-  for i in range(imax):
-    (ipl, well_id) = index_to_well(i, across_row_first)
-    well_string = 'P%02d-%s' % (ipl+1, well_id)
-    index_base_4 = base_convert(i+1, 4)
-    encoded_index = index_base_4_to_encoded_index(index_base_4)
-    well_to_encoded_index_false_dict[well_string] = encoded_index
+    for line_number, row in enumerate(reader, start=2):
+      num_rows += 1
+      problems = check_row(row, rt_map, lig_map)
+      if(len(problems) > 0):
+        num_bad += 1
+        if(num_bad <= args.max_report):
+          print('line %d: %s' % (line_number, '; '.join(problems)), file=sys.stderr)
 
-  lig_to_encoded_index_dict = dict()
-  for i in range(imax):
-    lig_string = 'LIG%d' % (i+1)
-    index_base_4 = base_convert(i+1, 4)
-    encoded_index = index_base_4_to_encoded_index(index_base_4)
-    lig_to_encoded_index_dict[lig_string] = encoded_index
-
-
-with open(input_tsv) as ifh:
-  next(ifh)
-  # 25.0340-P5P01-E01-P7none_1732|25.0340|P01-E01|none|P08-H12_LIG53|CGGGGTAC
-  i = 0
-  for line in ifh:
-    i = i + 1
-    parts = line.split('\t')
-    qname = parts[0]
-    encoded_index = parts[1]
-
-    qname_parts = qname.split('|')
-    p5_well = qname_parts[2]
-    p7_well = qname_parts[3]
-    rt_lig  = qname_parts[4]
-    rt_well = rt_lig.split('_')[0]
-    lig_nam = rt_lig.split('_')[1]
-    
-#     print('line: %s' % (line))
-#     print('rt well: %s' % (rt_well))
-#     print('lig nam: %s' % (lig_nam))
-#     print('p7 well: %s' % (p7_well))
-#     print('p5 well: %s' % (p5_well))
-
-    encoded_index_translated = '%s%s%s%s' % (well_to_encoded_index_true_dict[rt_well],
-                        lig_to_encoded_index_dict[lig_nam],
-                        well_to_encoded_index_true_dict[p7_well],
-                        well_to_encoded_index_false_dict[p5_well])
-
-#     print(encoded_index)
-#     print(encoded_index_translated)
-    if(encoded_index != encoded_index_translated):
-      print('uh-oh')
-
-  print('%d rows checked' % (i))
+  print('%d rows checked, %d rows with problems' % (num_rows, num_bad))
+  sys.exit(1 if num_bad > 0 else 0)

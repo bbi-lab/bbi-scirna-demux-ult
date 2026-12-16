@@ -92,6 +92,7 @@ def get_data_file_dict(json_data):
 #
 def make_data_file_json(data_file_dict, cram_file_dir):
   cram2bam_list = []
+  missing_file_list = []
   for pcr_pair in data_file_dict.keys():
     for lane_index in data_file_dict[pcr_pair].keys():
       merge_dict = {}
@@ -100,12 +101,20 @@ def make_data_file_json(data_file_dict, cram_file_dir):
       root_file = 'symlink-%03d-Z%04d' % (lane_index, pcr_pair[1])
       in_file = '%s.trim.cram' % (root_file)
       in_path = os.path.join(cram_file_dir, in_file) 
+      if(not os.path.exists(in_path)):
+        missing_file_list.append(in_path)
       merge_dict['root_file'] = root_file
       merge_dict['in_file'] = in_path
       merge_dict['lane_index'] = lane_index
       merge_dict['pcr7_index'] = pcr_pair[0]
       merge_dict['pcr5_index'] = pcr_pair[1]
       cram2bam_list.append(merge_dict)
+
+  if(len(missing_file_list) > 0):
+    print('Error: missing CRAM files in %s:' % (cram_file_dir), file=sys.stderr)
+    for missing_file in sorted(missing_file_list):
+      print('  %s' % (missing_file), file=sys.stderr)
+    sys.exit(1)
 
   try:
     filename_json = 'cram2bam.json'
