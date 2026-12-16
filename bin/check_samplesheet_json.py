@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 
-program_version = '0.1.0'
+program_version = '0.1.1'
 
 #
 # Check JSON samplesheet file.

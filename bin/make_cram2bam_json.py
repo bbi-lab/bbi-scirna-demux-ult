@@ -9,7 +9,7 @@ import re
 #
 # Program version string.
 #
-program_version = '0.1.0'
+program_version = '0.1.1'
 
 #
 # Make a JSON file for running the cram2bam
