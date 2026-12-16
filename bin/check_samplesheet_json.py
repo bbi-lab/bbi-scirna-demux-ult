@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 
 
-program_version = '0.1.0'
+program_version = '0.1.1'
 
 #
 # Check JSON samplesheet file.
@@ -60,51 +60,70 @@ def read_json(filename):
 # Expand index list.
 # Example: 1-4,8-12
 # Return a list of distinct indices.
-regex_pattern = r'([0-9]+)([-]([0-9]+))?$'
-def expand_index_list(index_string):
-  index_list = []
-  for index_spec in index_string.split(','):
-    mobj = re.match(regex_pattern, index_spec)
-    if(mobj == None):
-      print('Error: expand_index_list: bad index specification: %s' % (index_spec), file=sys.stderr)
-      sys.exit(1)
-    index1 = int(mobj.group(1))
-    index2 = index1
-    if(mobj.group(2) != None):
-      index2 = int(mobj.group(3))
-    for one_index in range(index1, index2+1):
-      index_list.append(one_index)
-  return(list(set(index_list)))
-
-
-
-def make_distinct_tuples(pcr_data_list):
-  # Make distinct (lane, p7_index, p5_index) tuples.
-  sample_tuples = []
-  for sample_dict in pcr_data_list:
-    lane_index_list = sample_dict['lane_index_list']
-    p7_index_list = sample_dict['p7_index_list']
-    p5_index_list = sample_dict['p5_index_list']
-    for lane in lane_index_list:
-      for p7_index in p7_index_list:
-        for p5_index in p5_index_list:
-          sample_tuples.append((lane, p7_index, p5_index))
-  distinct_tuples = set(sample_tuples)
-  return(distinct_tuples)
+# regex_pattern = r'([0-9]+)([-]([0-9]+))?$'
+# def expand_index_list(index_string):
+#   index_list = []
+#   for index_spec in index_string.split(','):
+#     mobj = re.match(regex_pattern, index_spec)
+#     if(mobj == None):
+#       print('Error: expand_index_list: bad index specification: %s' % (index_spec), file=sys.stderr)
+#       sys.exit(1)
+#     index1 = int(mobj.group(1))
+#     index2 = index1
+#     if(mobj.group(2) != None):
+#       index2 = int(mobj.group(3))
+#     for one_index in range(index1, index2+1):
+#       index_list.append(one_index)
+#   return(list(set(index_list)))
+# 
+# 
+# 
+# def make_distinct_tuples(pcr_data_list):
+#   # Make distinct (lane, p7_index, p5_index) tuples.
+#   sample_tuples = []
+#   for sample_dict in pcr_data_list:
+#     lane_index_list = sample_dict['lane_index_list']
+#     p7_index_list = sample_dict['p7_index_list']
+#     p5_index_list = sample_dict['p5_index_list']
+#     for lane in lane_index_list:
+#       for p7_index in p7_index_list:
+#         for p5_index in p5_index_list:
+#           sample_tuples.append((lane, p7_index, p5_index))
+#   distinct_tuples = set(sample_tuples)
+#   return(distinct_tuples)
 
 
 #
 # Make an index list from a string of index ranges.
 #
-index_range_re_pattern = r'([0-9]+)([-]([0-9]+))?$'
+# index_range_re_pattern = r'([0-9]+)([-]([0-9]+))?$'
+# def make_index_list( index_string ):
+#   index_list = []
+#   for index_range in index_string.split( ',' ):
+#     mobj = re.match( index_range_re_pattern, index_range.strip() )
+#     index1 = int( mobj.group( 1 ) )
+#     index2 = index1
+#     if( mobj.group( 2 ) ):
+#       index2 = int( mobj.group( 3 ) )
+#     for i in range( index1, index2 + 1 ):
+#       index_list.append( i )
+#   return( index_list )
+
+index_range_re_pattern = r'^([0-9]+)([-]([0-9]+))?$'
 def make_index_list( index_string ):
   index_list = []
   for index_range in index_string.split( ',' ):
     mobj = re.match( index_range_re_pattern, index_range.strip() )
+    if( mobj == None ):
+      print( 'Error: bad index range \'%s\' in \'%s\'' % ( index_range, index_string ), file=sys.stderr )
+      sys.exit( 1 )
     index1 = int( mobj.group( 1 ) )
     index2 = index1
     if( mobj.group( 2 ) ):
       index2 = int( mobj.group( 3 ) )
+    if( index2 < index1 ):
+      print( 'Error: reversed index range \'%s\' in \'%s\'' % ( index_range, index_string ), file=sys.stderr )
+      sys.exit( 1 )
     for i in range( index1, index2 + 1 ):
       index_list.append( i )
   return( index_list )
@@ -149,7 +168,8 @@ def index_string_to_well_string( index_string, across_row_first, show_plate ):
       print('Error: index_string_to_well_string: unable to parse index string', file=sys.stderr)
       sys.exit(1)
     ipl, well = index_to_well(int( mobj.group( 1 ) ) - 1, across_row_first)
-    if( ipl == 0 and not show_plate ):
+    # if( ipl == 0 and not show_plate ):
+    if( well == 'none' or ( ipl == 0 and not show_plate ) ):
       if( len( well_string ) > 0 ):
         well_string += ','
       well_string += well
@@ -167,42 +187,42 @@ def index_string_to_well_string( index_string, across_row_first, show_plate ):
   return(well_string)
 
 
-def make_index_string( index_list ):
-  """
-  Convert a list of (integer) barcode well indices to an index string where
-    o  repeated indices are dropped; that is, keep only distinct indices
-    o  sequences of counting numbers are expressed as ranges, for example, 5 6 7 8 9 => 5-9
-    o  indices and index ranges are separated by commas
-  """
-  index_string = ''
-  if( len( index_list ) == 0 ):
-    return( index_string )
-  index_list.sort()
-  index_prev = None
-  index1 = None
-  for i in index_list:
-    if( index_prev ):
-      if( i == index_prev ):
-        continue
-      elif( i > index_prev + 1 ):
-        if( len( index_string ) > 0 ):
-          index_string += ','
-        if( index_prev > index1 ):
-          index_string += '%d-%d' % ( index1, index_prev )
-        else:
-          index_string += '%d' % ( index_prev )
-        index1 = i
-    else:
-      index1 = i
-    index_prev = i
-  # last index in list
-  if( len( index_string ) > 0 ):
-    index_string += ','
-  if( index_prev > index1 ):
-    index_string += '%d-%d' % ( index1, index_prev )
-  else:
-    index_string += '%d' % ( index_prev )
-  return( index_string )
+# def make_index_string( index_list ):
+#   """
+#   Convert a list of (integer) barcode well indices to an index string where
+#     o  repeated indices are dropped; that is, keep only distinct indices
+#     o  sequences of counting numbers are expressed as ranges, for example, 5 6 7 8 9 => 5-9
+#     o  indices and index ranges are separated by commas
+#   """
+#   index_string = ''
+#   if( len( index_list ) == 0 ):
+#     return( index_string )
+#   index_list.sort()
+#   index_prev = None
+#   index1 = None
+#   for i in index_list:
+#     if( index_prev ):
+#       if( i == index_prev ):
+#         continue
+#       elif( i > index_prev + 1 ):
+#         if( len( index_string ) > 0 ):
+#           index_string += ','
+#         if( index_prev > index1 ):
+#           index_string += '%d-%d' % ( index1, index_prev )
+#         else:
+#           index_string += '%d' % ( index_prev )
+#         index1 = i
+#     else:
+#       index1 = i
+#     index_prev = i
+#   # last index in list
+#   if( len( index_string ) > 0 ):
+#     index_string += ','
+#   if( index_prev > index1 ):
+#     index_string += '%d-%d' % ( index1, index_prev )
+#   else:
+#     index_string += '%d' % ( index_prev )
+#   return( index_string )
 
 
 def write_sample_index_dict(sample_index_dict, prefix):
@@ -226,6 +246,36 @@ def write_sample_index_dict(sample_index_dict, prefix):
     print( '%sligation file: %s' % (prefix, sample_index_dict['ligation_file']), file=sys.stderr)
 
   return( 0 )
+
+
+#
+# Check that each (lane, p5) pair uses at most one p7 index.
+# CRAM files are identified by lane and p5 index only, so reads
+# from different p7 primers in the same lane and p5 cannot be
+# separated; make_cram2bam_json would launch one cram2bam job per
+# p7 index on the same CRAM file, duplicating and mislabelling reads.
+#
+def check_one_p7_per_lane_p5(sample_index_list):
+  # (lane, p5) -> {p7: set of sample_ids}
+  p7_map = dict()
+  for sample_index_dict in sample_index_list:
+    (rt_indices, p7_indices, p5_indices) = sample_index_dict['ranges'].split(':')
+    for lane in make_index_list(sample_index_dict['lanes']):
+      for p5_index in make_index_list(p5_indices):
+        for p7_index in make_index_list(p7_indices):
+          p7_map.setdefault((lane, p5_index), dict()).setdefault(p7_index, set()).add(sample_index_dict['sample_id'])
+        
+  conflicts = [(key, p7_dict) for key, p7_dict in sorted(p7_map.items()) if len(p7_dict) > 1]
+  if(len(conflicts) == 0):
+    return(False)
+ 
+  print('Error: more than one p7 index in a lane and p5 index; the CRAM files', file=sys.stderr)
+  print('       are not split by p7, so these reads cannot be separated', file=sys.stderr)
+  for (lane, p5_index), p7_dict in conflicts:
+    print('  lane %d p5 %d:' % (lane, p5_index), file=sys.stderr)
+    for p7_index in sorted(p7_dict):
+      print('    p7 %d: samples %s' % (p7_index, ', '.join(sorted(p7_dict[p7_index]))), file=sys.stderr)
+  return(True)
 
 
 #
@@ -295,6 +345,42 @@ def check_for_duplicate_combinations(sample_index_list):
       write_sample_index_dict(subdict, '  ')
       print('  --', file=sys.stderr)
   return(error_flag)
+
+
+def check_for_rt_conflicts(sample_index_list):
+  # (lane, rt, p7, p5) -> {sample_id: sample_index_dict}
+  claims = dict()
+  for sample_index_dict in sample_index_list:
+    sample_id = sample_index_dict['sample_id']
+    (rt_indices, p7_indices, p5_indices) = sample_index_dict['ranges'].split(':')
+    for lane in make_index_list(sample_index_dict['lanes']):
+      for rt_index in make_index_list(rt_indices):
+        for p7_index in make_index_list(p7_indices):
+          for p5_index in make_index_list(p5_indices):
+            key = (lane, rt_index, p7_index, p5_index)
+            claims.setdefault(key, dict())[sample_id] = sample_index_dict
+
+  # Group conflicting combinations by the set of samples involved
+  # so that each conflict is reported once.
+  conflict_groups = dict()
+  for key, sample_dicts in claims.items():
+    if(len(sample_dicts) > 1):
+      conflict_groups.setdefault(tuple(sorted(sample_dicts)), list()).append(key)
+
+  if(len(conflict_groups) == 0):
+    return(False)
+
+  print('Error: RT wells assigned to more than one sample in the same lane, p7 index, and p5 index', file=sys.stderr)
+  print('       (cram2bam requires that each RT well map to one sample; process_group is ignored)', file=sys.stderr)
+  for sample_ids, keys in sorted(conflict_groups.items()):
+    keys.sort()
+    (lane, rt_index, p7_index, p5_index) = keys[0]
+    print('  samples %s share %d lane/rt/p7/p5 combination(s), first: lane %d rt %d p7 %d p5 %d' %
+          (', '.join(sample_ids), len(keys), lane, rt_index, p7_index, p5_index), file=sys.stderr)
+    for sample_id in sample_ids:
+      write_sample_index_dict(claims[keys[0]][sample_id], '    ')
+      print('    --', file=sys.stderr)
+  return(True)
 
 
 def check_file_process_group(sample_index_list, file_type):
@@ -383,6 +469,14 @@ if __name__ == '__main__':
 
   exit_flag = 0
   error_flag = check_for_duplicate_combinations(sample_index_list)
+  if(error_flag):
+    exit_flag = 1
+
+  error_flag = check_one_p7_per_lane_p5(sample_index_list)
+  if(error_flag):
+    exit_flag = 1
+
+  error_flag = check_for_rt_conflicts(sample_index_list)
   if(error_flag):
     exit_flag = 1
 

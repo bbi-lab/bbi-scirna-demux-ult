@@ -8,7 +8,9 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 ** Maximum number of microtiter plates of any type, e.g. RT, Ligation, PCR.
 */
 const MAX_NUM_PLATES: usize = 16;
-const MAX_READ_LENGTH: usize = 2048;
+const MAX_WELL_INDEX: usize = MAX_NUM_PLATES * 96;
+// const MAX_READ_LENGTH: usize = 2048;
+const INITIAL_READ_LENGTH_BINS: usize = 2048;
 
 
 use std::collections::{HashMap, HashSet};
@@ -156,7 +158,7 @@ fn make_well_index_map(max_index: usize, across_row_first: bool, with_plate: boo
 ** 'increase' across rows as the well index increments.
 */
 fn make_rt_well_to_index_map(max_num_plates: usize) -> Result<HashMap<String, usize>, Error> {
-  let plate_well_index_map_by_row = make_well_index_map(max_num_plates * 96 + 1, true, true).unwrap();
+  let plate_well_index_map_by_row = make_well_index_map(max_num_plates * 96, true, true).unwrap();
   Ok(plate_well_index_map_by_row)
 }
 
@@ -244,6 +246,7 @@ struct SampleMap {
 ** a String slice of index 'ranges' from the samplesheet.json file.
 ** For example, &str = "1-4,5,7".
 */
+/*
 fn make_index_vec(index_str: &str) -> Result<Vec<usize>, Error> {
   let re = Regex::new(r"([0-9]+)([-]([0-9]+))?").unwrap();
   let mut index_vec: Vec<usize> = Vec::new();
@@ -253,6 +256,32 @@ fn make_index_vec(index_str: &str) -> Result<Vec<usize>, Error> {
     let mut index2: usize = index1;
     if(re_mats.get(3) != None) {
       index2 = re_mats.get(3).unwrap().as_str().parse().unwrap();
+    }
+    for idx in index1..(index2+1) {
+      index_vec.push(idx);
+    }
+  }
+*/
+
+fn make_index_vec(index_str: &str) -> Result<Vec<usize>, Error> {
+  let re = Regex::new(r"^([0-9]+)(-([0-9]+))?$").unwrap();
+  let mut index_vec: Vec<usize> = Vec::new();
+  for index_range in index_str.split(",") {
+    let index_range = index_range.trim();
+    let re_mats = re.captures(index_range).unwrap_or_else(|| {
+      panic!("Error: make_index_vec: bad index range '{}' in '{}'", index_range, index_str)
+    }); 
+    let index1: usize = re_mats[1].parse().unwrap_or_else(|_| {
+      panic!("Error: make_index_vec: index too large in '{}'", index_str)
+    }); 
+    let mut index2: usize = index1; 
+    if let Some(m) = re_mats.get(3) {
+      index2 = m.as_str().parse().unwrap_or_else(|_| {
+        panic!("Error: make_index_vec: index too large in '{}'", index_str)
+      });
+    }
+    if index2 < index1 {
+      panic!("Error: make_index_vec: reversed index range '{}' in '{}'", index_range, index_str);
     }
     for idx in index1..(index2+1) {
       index_vec.push(idx);
@@ -289,6 +318,9 @@ fn get_sample_index_vecs(sample_map: &SampleMap) -> Result<(Vec<usize>, Vec<usiz
   let lane_index_vec: Vec<usize> = make_index_vec(&sample_map.lanes).unwrap();
 
   let ranges_parts: Vec<&str> = sample_map.ranges.split(":").collect();
+  if ranges_parts.len() != 3 {
+    panic!("Error: get_sample_index_vecs: sample {}: expected ranges 'rt:p7:p5' but found '{}'", sample_map.sample_id, sample_map.ranges);
+  }
   let rt_index_vec: Vec<usize> = make_index_vec(ranges_parts[0]).unwrap();
   let p7_index_vec: Vec<usize> = make_index_vec(ranges_parts[1]).unwrap();
   let p5_index_vec: Vec<usize> = make_index_vec(ranges_parts[2]).unwrap();
@@ -477,15 +509,33 @@ fn make_barcode_map(sample_map_vec: &Vec<SampleMap>, barcode_type: &str, default
   let mut barcode_index_map: HashMap<String, usize> = HashMap::with_capacity(MAX_NUM_PLATES * 96 + 1);
 
   if(barcode_type == "rt_file") {
+    let well_index_map = make_well_index_map(MAX_WELL_INDEX, true, true).unwrap();
+    for barcode in barcode_well_map.keys() {
+      let well_name = &barcode_well_map[barcode];
+      let well_index = *well_index_map.get(well_name).unwrap_or_else(|| {
+        panic!("Error: make_barcode_map: RT file {}: bad well name '{}' (expected P01-A01 to P{:02}-H12)", file_name, well_name, MAX_NUM_PLATES)
+      });
+      barcode_index_map.insert(barcode.clone(), well_index);
+    }
+/*
     let well_index_map = make_well_index_map(MAX_NUM_PLATES * 96 + 1, true, true).unwrap();
     for barcode in barcode_well_map.keys() {
       barcode_index_map.insert(barcode.clone(), well_index_map[&barcode_well_map[barcode]]);
     }
+*/
   }
   else
   if(barcode_type == "ligation_file") {
     for barcode in barcode_well_map.keys() {
-      let well_index: usize = barcode_well_map[barcode][3..].parse().unwrap();
+      let well_name = &barcode_well_map[barcode];
+      let well_index: usize = well_name.strip_prefix("LIG").and_then(|n| n.parse().ok()).unwrap_or_else(|| {
+        panic!("Error: make_barcode_map: ligation file {}: bad well name '{}' (expected LIG<n>)", file_name, well_name)
+      });
+      if well_index < 1 || well_index > MAX_WELL_INDEX {
+        panic!("Error: make_barcode_map: ligation file {}: well '{}' is out of range LIG1 to LIG{}", file_name, well_name, MAX_WELL_INDEX);
+      }
+
+      // let well_index: usize = barcode_well_map[barcode][3..].parse().unwrap();
       barcode_index_map.insert(barcode.clone(), well_index);
     }
   }
@@ -579,6 +629,9 @@ fn make_rt_sample_maps(sample_map_vec: Vec<SampleMap>) -> Result<RtSampleMaps, E
     let rt_index_vec = make_index_vec(ranges_parts[0]).unwrap();
 
     for rt_index in rt_index_vec {
+      if(rt_index < 1 || rt_index > MAX_WELL_INDEX) {
+        panic!("Error: make_rt_sample_maps: sample {}: RT index {} is out of range 1 to {}", sample_name, rt_index, MAX_WELL_INDEX);
+      }
       if(rt_index_to_sample_index_vec[rt_index] == 0) {
         rt_index_to_sample_index_vec[rt_index] = sample_index;
       }
@@ -665,7 +718,7 @@ fn open_hash_writers(rt_sample_maps: &RtSampleMaps, lane_index: usize, pcr7_inde
     /*
     ** Write header.
     */
-    tsv_writer.write_record(["read_name", "encoded_read_barcode", "rt_barcode", "lig_barcode", "umi_sequence", "hash_sequence"]).expect(&format!("Error: unable to writer header to {}", filename.clone()));
+    tsv_writer.write_record(["read_name", "cell_barcode", "rt_barcode", "lig_barcode", "umi_sequence", "hash_sequence"]).expect(&format!("Error: unable to writer header to {}", filename.clone()));
 
     /*
     ** Store writer in vector.
@@ -782,7 +835,7 @@ fn process_cram(ucram_filename: String,
   let mut hash_read_flag: bool = false;
   let mut hash_barcode: String = String::new();
 
-  let mut read_length_counter: Vec<u64> = vec!(0_u64; MAX_READ_LENGTH+1);
+  let mut read_length_counter: Vec<u64> = vec!(0_u64; INITIAL_READ_LENGTH_BINS+1);
   let mut undetermined_counter: u64 = 0;
   let mut insert_read_counter: u64 = 0;
   let mut hash_read_counter: u64 = 0;
@@ -879,7 +932,12 @@ fn process_cram(ucram_filename: String,
       let mut record_out: rust_htslib::bam::Record = rust_htslib::bam::Record::new();
 
       let seq = record_in.seq().as_bytes();
-      read_length_counter[seq.len()] += 1;
+      // read_length_counter[seq.len()] += 1;
+      let read_length: usize = seq.len();
+      if(read_length >= read_length_counter.len()) {
+        read_length_counter.resize(read_length + 1, 0);
+      }
+      read_length_counter[read_length] += 1;
 
       record_out.set(read_name.as_bytes(),
                  None,
@@ -888,7 +946,9 @@ fn process_cram(ucram_filename: String,
 
       record_out.push_aux("CB".as_bytes(), rust_htslib::bam::record::Aux::String(&cell_barcode_string)).expect("Error: unable to add barcode sequence to BAM record tags.");
       record_out.push_aux("UB".as_bytes(), rust_htslib::bam::record::Aux::String(&umi_seq_string)).expect("Error: unable to add UMI sequence to BAM record tags.");
-      record_out.push_aux("UY".as_bytes(), rust_htslib::bam::record::Aux::String("CCCCCCCC")).expect("Error: unable to add UMI quality values to BAM record tags.");
+      let umi_qual_string: String = "C".repeat(umi_seq_string.len());
+      record_out.push_aux("UY".as_bytes(), rust_htslib::bam::record::Aux::String(&umi_qual_string)).expect("Error: unable to add UMI quality values to BAM record tags.");
+      // record_out.push_aux("UY".as_bytes(), rust_htslib::bam::record::Aux::String("CCCCCCCC")).expect("Error: unable to add UMI quality values to BAM record tags.");
 /*
 ** Not valid for well names.
       record_out.push_aux("CY".as_bytes(), rust_htslib::bam::record::Aux::String("CCCCCCCCCCCCCCCCCCCCCCCCCCCC")).expect("Error: unable to add barcode sequence to BAM record tags.");
@@ -919,13 +979,15 @@ fn process_cram(ucram_filename: String,
   println!("  read length distribution");
   println!("  length       reads");
   let mut read_total: u64 = 0;
-  for i in (0..MAX_READ_LENGTH+1) {
+  // for i in (0..MAX_READ_LENGTH+1) {
+  for i in 0..read_length_counter.len() {
     if(read_length_counter[i] > 0) {
       read_total += read_length_counter[i];
     }
   }
 
-  for i in (0..MAX_READ_LENGTH+1) {
+  //for i in (0..MAX_READ_LENGTH+1) {
+  for i in 0..read_length_counter.len() {
     if(read_length_counter[i] > 0) {
       println!("  {:6}       {}  ({:.4})", i, read_length_counter[i], read_length_counter[i] as f64 / read_total as f64);
     }
