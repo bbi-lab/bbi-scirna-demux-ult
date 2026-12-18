@@ -406,6 +406,30 @@ fn get_input_file_samples(samplesheet_filename: &str, lane_index: usize, p7_inde
 }
 
 
+/*
+** Check that no sample name is in more than one process_group in this
+** lane/P7/P5 combination. The output files are named by sample name, lane,
+** P7, and P5 only, so the reads from such process groups would be written to
+** the same file and could not be separated downstream.
+** sample_map_vec has only the samples in this lane/P7/P5 combination.
+*/
+fn check_process_group_collisions(sample_map_vec: &Vec<SampleMap>) -> Result<(), String> {
+  let mut process_group_map: HashMap<&str, &str> = HashMap::new();
+  for sample_map in sample_map_vec.iter() {
+    /*
+    ** Ignore leading zeros: '1' and '01' are the same process group.
+    */
+    let process_group: &str = sample_map.process_group.trim().trim_start_matches('0');
+    let prev_group: &str = process_group_map.entry(sample_map.sample_id.as_str()).or_insert(process_group);
+    if(prev_group != process_group) {
+      return(Err(format!("Error: sample '{}' is in process groups '{}' and '{}' in the same lane/P7/P5 combination.\n  The reads from these process groups cannot be separated. Rename the samples or use distinct lanes or PCR wells.",
+                         sample_map.sample_id, prev_group, process_group)));
+    }
+  }
+  Ok(())
+}
+
+
 /// Read a barcode TSV file that has the format
 ///
 /// barcode name\tbarcode sequence
@@ -1030,6 +1054,11 @@ fn main() {
   ** Read samplesheet and get samples for this 'lane' and PCR pair.
   */
   let sample_map_vec: Vec<SampleMap> = get_input_file_samples(&samplesheet_filename, lane_index, pcr7_index, pcr5_index).unwrap();
+
+  if let Err(e) = check_process_group_collisions(&sample_map_vec) {
+    eprintln!("{}", e);
+    std::process::exit(1);
+  }
 
   /*
   ** Make RT and ligation barcode to well maps.

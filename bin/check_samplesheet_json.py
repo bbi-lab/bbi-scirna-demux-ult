@@ -7,11 +7,12 @@ import re
 from pathlib import Path
 
 
-program_version = '0.1.1'
+program_version = '0.1.2'
 
 #
 # Check JSON samplesheet file.
 #   o  check for duplicate combinations of process_group, lanes, rt indices, p7 indices, and p5 indices (done)
+#   o  check for a sample name in process groups that share a lane, p7 index, and p5 index
 #   o  check for duplicate sample names in each process group (I don't see how to do this.)
 #   o  check for different hash files in a process group (too stringent, I think. Different samples in the process group may have different hash files.)
 #   o  check for different rt files in a process group
@@ -383,6 +384,46 @@ def check_for_rt_conflicts(sample_index_list):
   return(True)
 
 
+#
+# Check that a sample name that is in more than one process group
+# does not share a (lane, p7, p5) combination between the groups.
+# The demultiplexed BAM files are named by sample name, lane, p7 index,
+# and p5 index only, so the reads of such groups are written to the same
+# file, and each process group would be given the reads of both.
+#
+def check_process_group_collisions(sample_index_list):
+  # (sample_id, lane, p7, p5) -> set of process_groups
+  group_map = dict()
+  for sample_index_dict in sample_index_list:
+    sample_id = sample_index_dict['sample_id']
+    process_group = int(sample_index_dict['process_group'])
+    (rt_indices, p7_indices, p5_indices) = sample_index_dict['ranges'].split(':')
+    for lane in make_index_list(sample_index_dict['lanes']):
+      for p7_index in make_index_list(p7_indices):
+        for p5_index in make_index_list(p5_indices):
+          group_map.setdefault((sample_id, lane, p7_index, p5_index), set()).add(process_group)
+
+  # Report each sample and set of process groups once.
+  conflicts = dict()
+  for (sample_id, lane, p7_index, p5_index), process_groups in group_map.items():
+    if(len(process_groups) > 1):
+      conflicts.setdefault((sample_id, tuple(sorted(process_groups))), list()).append((lane, p7_index, p5_index))
+
+  if(len(conflicts) == 0):
+    return(False)
+
+  print('Error: sample name in more than one process_group with the same lane, p7 index, and p5 index', file=sys.stderr)
+  print('       (the demultiplexer cannot separate these process groups; rename the samples or use', file=sys.stderr)
+  print('       distinct lanes or PCR wells)', file=sys.stderr)
+  for (sample_id, process_groups), keys in sorted(conflicts.items()):
+    (lane, p7_index, p5_index) = min(keys)
+    print('  sample %s process_groups %s share %d lane/p7/p5 combination(s), first: lane %d p7 %s p5 %s' %
+          (sample_id, ', '.join(str(i) for i in process_groups), len(keys), lane,
+           index_string_to_well_string(str(p7_index), True, True) if p7_index > 0 else 'none',
+           index_string_to_well_string(str(p5_index), False, True) if p5_index > 0 else 'none'), file=sys.stderr)
+  return(True)
+
+
 def check_file_process_group(sample_index_list, file_type):
   error_flag = False
   file_dict = dict()
@@ -477,6 +518,10 @@ if __name__ == '__main__':
     exit_flag = 1
 
   error_flag = check_for_rt_conflicts(sample_index_list)
+  if(error_flag):
+    exit_flag = 1
+
+  error_flag = check_process_group_collisions(sample_index_list)
   if(error_flag):
     exit_flag = 1
 
